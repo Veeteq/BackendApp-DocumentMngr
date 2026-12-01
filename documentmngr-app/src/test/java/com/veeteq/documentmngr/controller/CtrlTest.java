@@ -1,6 +1,7 @@
 package com.veeteq.documentmngr.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.veeteq.documentmngr.model.Document;
 import com.veeteq.documentmngr.rest.api.DocumentController;
 import com.veeteq.documentmngr.rest.dto.*;
 import com.veeteq.documentmngr.rest.dto.DocumentItemRequestDto;
@@ -9,9 +10,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.zalando.problem.jackson.ProblemModule;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -20,19 +24,17 @@ import java.util.Set;
 import java.util.UUID;
 
 import static com.veeteq.documentmngr.config.ApiConstants.*;
-import static org.hamcrest.Matchers.containsInAnyOrder;
-import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @WebMvcTest(DocumentController.class)
 @AutoConfigureMockMvc(addFilters = false)
+@Import(ProblemModule.class)
 class CtrlTest {
     private static final Long CREATED_DOCUMENT_ID = 12345L;
 
@@ -109,6 +111,30 @@ class CtrlTest {
                 .andExpect(jsonPath("$", containsInAnyOrder("Payment for electricity", "Payment for internet")));
 
         verify(documentService).getMetadata(eq("documentItemComment"), eq("payment"), eq(true));
+    }
+
+    @Test
+    void shouldReturnConflictWhenConcurrentModificationDetectedOnDelete() throws Exception {
+        var transactionId = UUID.randomUUID().toString();
+        var documentId = 12345L;
+        var version = 0;
+
+        // Arrange: simulate losing the race, the way Spring translates Hibernate's stale-row failure
+        doThrow(new ObjectOptimisticLockingFailureException(Document.class, documentId))
+                .when(documentService).deleteById(eq(documentId), eq(version));
+
+        // Act + Assert
+        mockMvc.perform(delete(DOCUMENTS_URL.concat("/{documentId}"), documentId)
+                        .param("version", String.valueOf(version))
+                        .header(ACCEPT_LANGUAGE_HEADER, ACCEPT_LANGUAGE)
+                        .header(TRANSACTION_ID, transactionId))
+                .andDo(print())
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.title").value("Conflict"))
+                .andExpect(jsonPath("$.detail", not(containsString("veeteq"))));
+        verify(documentService).deleteById(eq(documentId), eq(version));
     }
 
     private DocumentRequestDto createSampleRequest() {
