@@ -1,5 +1,6 @@
 package com.veeteq.documentmngr.service.jpa;
 
+import com.veeteq.documentmngr.exception.ConflictException;
 import com.veeteq.documentmngr.exception.NotFoundException;
 import com.veeteq.documentmngr.mapper.DocumentResponseFactory;
 import com.veeteq.documentmngr.model.Document;
@@ -10,7 +11,6 @@ import com.veeteq.documentmngr.rest.dto.DocumentRequestDto;
 import com.veeteq.documentmngr.rest.dto.DocumentResponseDto;
 import com.veeteq.documentmngr.rest.dto.DocumentsResponseDto;
 import com.veeteq.documentmngr.service.DocumentService;
-import jakarta.persistence.OptimisticLockException;
 import jakarta.transaction.Transactional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -108,7 +108,7 @@ public class DocumentServiceImpl implements DocumentService {
     @Transactional
     public void deleteById(Long id, int version) {
         var document = documentRepository.findById(id).orElseThrow(() -> new NotFoundException("Document not found"));
-        if (!document.getVersion().equals(version)) throw new OptimisticLockException("Version mismatch");
+        if (!document.getVersion().equals(version)) throw new ConflictException("Conflict", "The entity was already modified in another session");
         documentRepository.delete(document);
     }
 

@@ -541,7 +541,7 @@ public class DocumentControllerTest extends BaseTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(409))
                 .andExpect(jsonPath("$.title").value("Conflict"))
-                .andExpect(jsonPath("$.detail").value("Version mismatch"))
+                .andExpect(jsonPath("$.detail").value("The entity was already modified in another session"))
                 .andExpect(openApi().isValid(apiSpecification));
         assertThat(documentRepository.findById(entity_v0.getId())).isPresent();
         var saved = documentRepository.findById(entity_v0.getId()).get();

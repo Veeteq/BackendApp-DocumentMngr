@@ -68,7 +68,7 @@ public class AccountControllerTest extends BaseTest {
     @Test
     void testGetAccountById_WhenAccountDoesNotExists() throws Exception {
         var transactionId = UUID.randomUUID().toString();
-        mockMvc.perform(get(AccountController.BASE_URL.concat("/v1/accounts/{accountId}"), 7593)
+        mockMvc.perform(get(ACCOUNTS_URL.concat("/{accountId}"), 7593)
                         .accept(MediaType.APPLICATION_JSON)
                         .header(ACCEPT_LANGUAGE_HEADER, ACCEPT_LANGUAGE)
                         .header(TRANSACTION_ID, transactionId))
