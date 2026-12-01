@@ -2,6 +2,7 @@ package com.veeteq.documentmngr.integration.addressbook;
 
 import com.veeteq.documentmngr.integration.addressbook.dto.ABContactDto;
 import com.veeteq.documentmngr.rest.dto.CounterpartyDto;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
@@ -11,6 +12,7 @@ import java.util.List;
 import java.util.Optional;
 
 @Service
+@Profile("!stub-addressbook")
 public class AddressBookRestClient implements AddressBookClient {
 
     private final RestClient restClient;

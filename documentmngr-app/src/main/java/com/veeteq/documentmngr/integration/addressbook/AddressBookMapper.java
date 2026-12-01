@@ -7,6 +7,7 @@ import com.veeteq.documentmngr.integration.addressbook.dto.ABPersonDto;
 import com.veeteq.documentmngr.rest.dto.CompanyDto;
 import com.veeteq.documentmngr.rest.dto.CounterpartyDto;
 import com.veeteq.documentmngr.rest.dto.PersonDto;
+import com.veeteq.documentmngr.rest.dto.AddressDto;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 
