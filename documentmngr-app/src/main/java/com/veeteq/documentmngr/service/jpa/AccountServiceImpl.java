@@ -3,14 +3,14 @@ package com.veeteq.documentmngr.service.jpa;
 import com.veeteq.documentmngr.exception.ConflictException;
 import com.veeteq.documentmngr.exception.NotFoundException;
 import com.veeteq.documentmngr.mapper.AccountMapper;
+import com.veeteq.documentmngr.repository.AccountRepository;
 import com.veeteq.documentmngr.repository.DocumentRepository;
 import com.veeteq.documentmngr.rest.dto.AccountDto;
-import com.veeteq.documentmngr.repository.AccountRepository;
 import com.veeteq.documentmngr.rest.dto.AccountsResponseDto;
 import com.veeteq.documentmngr.service.AccountService;
-import jakarta.transaction.Transactional;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 

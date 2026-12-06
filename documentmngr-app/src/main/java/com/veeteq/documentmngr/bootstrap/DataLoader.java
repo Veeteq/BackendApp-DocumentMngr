@@ -88,6 +88,8 @@ public class DataLoader implements CommandLineRunner {
         documentRepository.save(document1);
         var document2 = createTransfer();
         documentRepository.save(document2);
+        var document3 = createIncome();
+        documentRepository.save(document3);
     }
 
     private Document createExpense() {
@@ -133,6 +135,34 @@ public class DataLoader implements CommandLineRunner {
                 .withTransferAmount(BigDecimal.valueOf(99.99))
                 .withTransferItem(itemRepository.findById(10L).orElseThrow())
                 .build();
+        return document;
+    }
+
+    private Document createIncome() {
+        var accRef = accountRepository.getReferenceById(6L);
+
+        var document = Document.builder()
+                .withDocumentDate(LocalDate.now())
+                .withDocumentType(DocumentType.NOTE)
+                .withDocumentName("Monthly salary")
+                .withDocumentDescription("Salary for November 2026")
+                .withPaymentMethod(PaymentMethod.BANKTRANSFER)
+                .withAccount(accRef)
+                .withCurrencyCode(Currency.getInstance("PLN").getCurrencyCode())
+                .withExchangeRate(BigDecimal.ONE)
+                .withCounterpartyId(null) //Explicitly leave it empty
+                .build();
+
+        document.addToDocumentItems(
+                DocumentItem.builder()
+                        .withDocument(document)
+                        .withDocumentItemType(DocumentItemType.INC)
+                        .withItem(itemRepository.getReferenceById(3L))
+                        .withItemQuantity(BigDecimal.ONE)
+                        .withItemPrice(new BigDecimal("12500.00"))
+                        .withItemComment("November salary")
+                        .build()
+        );
         return document;
     }
 

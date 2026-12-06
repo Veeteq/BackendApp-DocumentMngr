@@ -9,8 +9,6 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
-import java.util.Collection;
-import java.util.List;
 import java.util.Optional;
 
 import static com.veeteq.documentmngr.integration.addressbook.AddressBookClientConfig.ADDRESS_BOOK_HTTP_CLIENT;
@@ -44,8 +42,4 @@ public class AddressBookRestClient implements AddressBookClient {
         return Optional.ofNullable(counterparty);
     }
 
-    @Override
-    public List<CounterpartyDto> getContacts(Collection<Long> contactIds) {
-        return List.of();
-    }
 }

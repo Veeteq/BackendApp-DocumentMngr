@@ -1,14 +1,13 @@
 package com.veeteq.documentmngr.controller;
 
-import com.jayway.jsonpath.JsonPath;
 import com.veeteq.documentmngr.DocumentMngrApp;
 import com.veeteq.documentmngr.integration.addressbook.AddressBookClient;
+import com.veeteq.documentmngr.integration.addressbook.AddressBookUnavailableException;
 import com.veeteq.documentmngr.model.Document;
 import com.veeteq.documentmngr.model.DocumentItem;
 import com.veeteq.documentmngr.model.DocumentItemType;
 import com.veeteq.documentmngr.model.DocumentType;
 import com.veeteq.documentmngr.rest.dto.*;
-import jakarta.transaction.Transactional;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,12 +15,21 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockCookie;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.RequestBuilder;
+import org.springframework.test.web.servlet.ResultMatcher;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.Month;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static com.atlassian.oai.validator.mockmvc.OpenApiValidationMatchers.openApi;
 import static com.veeteq.documentmngr.config.ApiConstants.*;
@@ -29,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -38,6 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class DocumentControllerTest extends BaseTest {
+    private static final LocalDate PAGE_TEST_DATE = LocalDate.of(2001, Month.JANUARY, 1);
 
     @Value("${open.api.spec.url}")
     private String apiSpecification;
@@ -89,6 +98,7 @@ public class DocumentControllerTest extends BaseTest {
                 .andExpect(jsonPath("$.paymentMethod", equalTo(document.getPaymentMethod().name())))
                 .andExpect(jsonPath("$.currencyCode", equalTo(document.getCurrency().getCurrencyCode())))
                 .andExpect(jsonPath("$.exchangeRate", equalTo(1.0)))
+                .andExpect(jsonPath("$.counterpartyId", equalTo(document.getCounterpartyId()), Long.class))
 
                 .andExpect(jsonPath("$.account.accountId", Long.class).value(document.getAccount().getId()))
                 .andExpect(jsonPath("$.account.accountName", equalTo(document.getAccount().getName())))
@@ -292,6 +302,7 @@ public class DocumentControllerTest extends BaseTest {
                 .andExpect(jsonPath("$.paymentMethod", equalTo("BANKTRANSFER")))
                 .andExpect(jsonPath("$.currencyCode", equalTo("EUR")))
                 .andExpect(jsonPath("$.exchangeRate", equalTo(1.1)))
+                .andExpect(jsonPath("$.counterpartyId", equalTo(1L), Long.class))
 
                 .andExpect(jsonPath("$.account.accountId", equalTo(4)))
                 .andExpect(jsonPath("$.account.accountName", equalTo("DEF")))
@@ -635,14 +646,15 @@ public class DocumentControllerTest extends BaseTest {
                 .andExpect(jsonPath("$.data").exists())
                 .andExpect(jsonPath("$.data").isNotEmpty())
                 .andReturn();
-
         var json = result.getResponse().getContentAsString();
-        Map documentData = JsonPath.read(json, "$.data[0]");
-        assertEquals(saved.getId().intValue(), documentData.get("documentId"));
-        System.out.println(documentData);/*
-                .andExpect(jsonPath("$.invoiceNumber", equalTo(document.getInvoiceNumber())))
-                .andExpect(jsonPath("$.documentAmount").value(document.getTotalAmount().doubleValue()))
-                .andExpect(jsonPath("$.paymentMethod", equalTo(document.getPaymentMethod().name())))
+        var page = objectMapper.readValue(json, DocumentsResponseDto.class);   // name as in your generated model
+        var dto = page.getData().get(0);
+        assertThat(dto.getDocumentId()).isEqualTo(saved.getId());
+        assertThat(dto.getDocumentAmount()).isEqualByComparingTo(saved.getTotalAmount());
+        assertThat(dto.getInvoiceNumber()).isEqualTo(saved.getInvoiceNumber());
+        assertThat(dto.getDocumentAmount()).isEqualTo(saved.getTotalAmount());
+        assertThat(dto.getPaymentMethod()).isEqualTo(saved.getPaymentMethod().name());
+        /*
                 .andExpect(jsonPath("$.currencyCode", equalTo(document.getCurrency().getCurrencyCode())))
                 .andExpect(jsonPath("$.exchangeRate", equalTo(1.0)))
 
@@ -664,5 +676,468 @@ public class DocumentControllerTest extends BaseTest {
                 .andExpect(jsonPath("$.documentItems[0].item.itemCategory.categoryName", equalTo(document.getDocumentItems().get(0).getExpense().getItem().getCategory().getName())))
 
                 .andExpect(jsonPath("$.transferDetails").doesNotExist());*/
+    }
+
+    @Transactional
+    @DisplayName("Test Get Document By Id With No Counterparty Present")
+    @Test
+    @Order(15)
+    void testGetDocumentById_WithoutCounterparty() throws Exception {
+        var document = documentRepository.findById(3L).get();
+
+        var transactionId = UUID.randomUUID().toString();
+        when(addressBookClient
+                .getContact(anyLong()))
+                .thenReturn(Optional.of(new CompanyDto().id(1L).displayName("ACME Corporation")));
+        mockMvc.perform(get(DOCUMENTS_URL.concat("/{document_id}"), document.getId())
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(TRANSACTION_ID, transactionId))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.documentId").value(document.getId()))
+                .andExpect(header().exists(TRANSACTION_ID))
+                .andExpect(header().string(TRANSACTION_ID, transactionId))
+                .andExpect(jsonPath("$.documentId", Long.class).value(document.getId()))
+                .andExpect(jsonPath("$.documentDate", equalTo(document.getDocumentDate().format(DateTimeFormatter.ofPattern("yyyy-MM-dd")))))
+                .andExpect(jsonPath("$.documentType", equalTo(document.getDocumentType().name())))
+                .andExpect(jsonPath("$.documentName", equalTo(document.getDocumentName())))
+                .andExpect(jsonPath("$.documentComment", equalTo(document.getDocumentDescription())))
+                .andExpect(jsonPath("$.documentAmount").value(document.getTotalAmount().doubleValue()))
+                .andExpect(jsonPath("$.paymentMethod", equalTo(document.getPaymentMethod().name())))
+                .andExpect(jsonPath("$.currencyCode", equalTo(document.getCurrency().getCurrencyCode())))
+                .andExpect(jsonPath("$.exchangeRate", equalTo(1.0)))
+                .andExpect(jsonPath("$.counterpartyId").doesNotExist())
+
+                .andExpect(jsonPath("$.account.accountId", Long.class).value(document.getAccount().getId()))
+                .andExpect(jsonPath("$.account.accountName", equalTo(document.getAccount().getName())))
+                .andExpect(jsonPath("$.account.accountDescription", equalTo(document.getAccount().getDescription())))
+                .andExpect(jsonPath("$.account.accountCurrency", equalTo(document.getAccount().getCurrency().getCurrencyCode())))
+                .andExpect(jsonPath("$.account.accountImageUrl", equalTo(document.getAccount().getImageUrl())))
+
+                .andExpect(jsonPath("$.documentItemsCount", equalTo(1)))
+                .andExpect(jsonPath("$.documentItems", hasSize(1)))
+                .andExpect(jsonPath("$.documentItems[0].documentItemId", equalTo(document.getDocumentItems().get(0).getId().getSequenceNumber())))
+                .andExpect(jsonPath("$.documentItems[0].itemQuantity", equalTo(document.getDocumentItems().get(0).getIncome().getCount().doubleValue())))
+                .andExpect(jsonPath("$.documentItems[0].itemPrice", equalTo(document.getDocumentItems().get(0).getIncome().getPrice().doubleValue())))
+                .andExpect(jsonPath("$.documentItems[0].itemComment", equalTo(document.getDocumentItems().get(0).getIncome().getComment())))
+                .andExpect(jsonPath("$.documentItems[0].item.itemId", Long.class).value(document.getDocumentItems().get(0).getIncome().getItem().getId()))
+                .andExpect(jsonPath("$.documentItems[0].item.itemName", equalTo(document.getDocumentItems().get(0).getIncome().getItem().getName())))
+                .andExpect(jsonPath("$.documentItems[0].item.itemCategory.categoryId", Long.class).value(document.getDocumentItems().get(0).getIncome().getItem().getCategory().getId()))
+                .andExpect(jsonPath("$.documentItems[0].item.itemCategory.categoryName", equalTo(document.getDocumentItems().get(0).getIncome().getItem().getCategory().getName())))
+
+                .andExpect(jsonPath("$.transferDetails").doesNotExist());
+                //.andExpect(openApi().isValid(apiSpecification));
+    }
+
+    @Transactional
+    @DisplayName("Test Get Document 16")
+    @Test
+    @Order(16)
+    void testGetDocumentById_16() throws Exception {
+        var transactionId = UUID.randomUUID().toString();
+        when(addressBookClient
+                .getContact(anyLong()))
+                .thenReturn(Optional.of(new CompanyDto().id(1L).displayName("ACME Corporation")));
+        mockMvc.perform(get(DOCUMENTS_URL.concat("/{document_id}"), document.getId())
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(TRANSACTION_ID, transactionId))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.documentId").value(document.getId()))
+                .andExpect(header().exists(TRANSACTION_ID))
+                .andExpect(header().string(TRANSACTION_ID, transactionId))
+                .andExpect(jsonPath("$.documentId", Long.class).value(document.getId()))
+                .andExpect(jsonPath("$.documentDate", equalTo(document.getDocumentDate().format(DateTimeFormatter.ofPattern("yyyy-MM-dd")))))
+                .andExpect(jsonPath("$.documentType", equalTo(document.getDocumentType().name())))
+                .andExpect(jsonPath("$.documentName", equalTo(document.getDocumentName())))
+                .andExpect(jsonPath("$.documentComment", equalTo(document.getDocumentDescription())))
+                .andExpect(jsonPath("$.invoiceNumber", equalTo(document.getInvoiceNumber())))
+                .andExpect(jsonPath("$.documentAmount").value(document.getTotalAmount().doubleValue()))
+                .andExpect(jsonPath("$.paymentMethod", equalTo(document.getPaymentMethod().name())))
+                .andExpect(jsonPath("$.currencyCode", equalTo(document.getCurrency().getCurrencyCode())))
+                .andExpect(jsonPath("$.exchangeRate", equalTo(1.0)))
+                .andExpect(jsonPath("$.counterpartyId", equalTo(document.getCounterpartyId()), Long.class))
+
+                .andExpect(jsonPath("$.account.accountId", Long.class).value(document.getAccount().getId()))
+                .andExpect(jsonPath("$.account.accountName", equalTo(document.getAccount().getName())))
+                .andExpect(jsonPath("$.account.accountDescription", equalTo(document.getAccount().getDescription())))
+                .andExpect(jsonPath("$.account.accountCurrency", equalTo(document.getAccount().getCurrency().getCurrencyCode())))
+                .andExpect(jsonPath("$.account.accountImageUrl", equalTo(document.getAccount().getImageUrl())))
+
+                .andExpect(jsonPath("$.documentItemsCount", equalTo(1)))
+                .andExpect(jsonPath("$.documentItems", hasSize(1)))
+                .andExpect(jsonPath("$.documentItems[0].documentItemId", equalTo(document.getDocumentItems().get(0).getId().getSequenceNumber())))
+                .andExpect(jsonPath("$.documentItems[0].itemQuantity", equalTo(document.getDocumentItems().get(0).getExpense().getCount().doubleValue())))
+                .andExpect(jsonPath("$.documentItems[0].itemPrice", equalTo(document.getDocumentItems().get(0).getExpense().getPrice().doubleValue())))
+                .andExpect(jsonPath("$.documentItems[0].itemComment", equalTo(document.getDocumentItems().get(0).getExpense().getComment())))
+                .andExpect(jsonPath("$.documentItems[0].item.itemId", Long.class).value(document.getDocumentItems().get(0).getExpense().getItem().getId()))
+                .andExpect(jsonPath("$.documentItems[0].item.itemName", equalTo(document.getDocumentItems().get(0).getExpense().getItem().getName())))
+                .andExpect(jsonPath("$.documentItems[0].item.itemCategory.categoryId", Long.class).value(document.getDocumentItems().get(0).getExpense().getItem().getCategory().getId()))
+                .andExpect(jsonPath("$.documentItems[0].item.itemCategory.categoryName", equalTo(document.getDocumentItems().get(0).getExpense().getItem().getCategory().getName())))
+
+                .andExpect(jsonPath("$.transferDetails").doesNotExist());
+                //.andExpect(openApi().isValid(apiSpecification));
+    }
+
+    // ---------- A: remote call outside a transaction ----------
+
+    @DisplayName("Remote call outside transaction - get by id")
+    @Test
+    @Order(17)
+    void addressBookIsCalledOutsideTransaction_whenGettingById() throws Exception {
+        assertAddressBookCalledOutsideTransaction(
+                get(DOCUMENTS_URL.concat("/{id}"), document.getId())
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(TRANSACTION_ID, UUID.randomUUID().toString()), status().isOk());
+    }
+
+    @DisplayName("Remote call outside transaction - list")
+    @Test
+    @Order(18)
+    void addressBookIsCalledOutsideTransaction_whenListingDocuments() throws Exception {
+        assertAddressBookCalledOutsideTransaction(
+                get(DOCUMENTS_URL)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(ACCEPT_LANGUAGE_HEADER, ACCEPT_LANGUAGE)
+                        .header(TRANSACTION_ID, UUID.randomUUID().toString()), status().isOk());
+    }
+
+    @DisplayName("Remote call outside transaction - search by date")
+    @Test
+    @Order(19)
+    void addressBookIsCalledOutsideTransaction_whenSearchingByDate() throws Exception {
+        assertAddressBookCalledOutsideTransaction(
+                get(DOCUMENTS_URL.concat("/search"))
+                        .param("documentDate", formatted(document.getDocumentDate()))
+                        .param("pageSize", "10")
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(TRANSACTION_ID, UUID.randomUUID().toString()), status().isOk());
+    }
+
+    // ---------- B: degradation when the address book is unavailable ----------
+
+    @DisplayName("Get document - address book unavailable")
+    @Test
+    @Order(20)
+    void documentIsReturnedWithoutCounterparty_whenAddressBookIsUnavailable() throws Exception {
+        when(addressBookClient.getContact(anyLong()))
+                .thenThrow(new AddressBookUnavailableException("down", new IOException()));
+
+        mockMvc.perform(get(DOCUMENTS_URL.concat("/{id}"), document.getId())
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(TRANSACTION_ID, UUID.randomUUID().toString()))
+                .andDo(print())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.counterpartyId", equalTo(document.getCounterpartyId()), Long.class))
+                .andExpect(jsonPath("$.counterparty").doesNotExist());
+        // TODO: add openApi().isValid(apiSpecification) once the discriminator issue is solved
+    }
+
+    @DisplayName("List documents - address book unavailable")
+    @Test
+    @Order(21)
+    void listIsReturnedWithoutCounterparties_whenAddressBookIsUnavailable() throws Exception {
+        when(addressBookClient.getContact(anyLong()))
+                .thenThrow(new AddressBookUnavailableException("down", new IOException()));
+
+        mockMvc.perform(get(DOCUMENTS_URL)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(ACCEPT_LANGUAGE_HEADER, ACCEPT_LANGUAGE)
+                        .header(TRANSACTION_ID, UUID.randomUUID().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.counterpartyId)]").isNotEmpty())  // ids are still there
+                .andExpect(jsonPath("$.data[*].counterparty").isEmpty());          // nothing was enriched
+    }
+
+    @DisplayName("Search documents - address book unavailable")
+    @Test
+    @Order(22)
+    void searchResultsAreReturnedWithoutCounterparties_whenAddressBookIsUnavailable() throws Exception {
+        when(addressBookClient.getContact(anyLong()))
+                .thenThrow(new AddressBookUnavailableException("down", new IOException()));
+
+        mockMvc.perform(get(DOCUMENTS_URL.concat("/search"))
+                        .param("documentDate", formatted(document.getDocumentDate()))
+                        .param("pageSize", "10")
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(TRANSACTION_ID, UUID.randomUUID().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.counterpartyId)]").isNotEmpty())
+                .andExpect(jsonPath("$.data[*].counterparty").isEmpty());
+    }
+
+    // ---------- A: create / update call the address book outside a transaction ----------
+
+    @DisplayName("Remote call outside transaction - create")
+    @Test
+    @Order(23)
+    void noAddressBookIsCalledOutsideTransaction_whenCreatingDocument() throws Exception {
+        var before = documentIds();
+        var requestBody = invoiceRequest();
+        var postRequest = postRequest(requestBody);
+        try {
+            mockMvc.perform(postRequest)
+                    .andExpect(status().isCreated())
+                    .andExpect(header().exists(LOCATION));
+
+            verifyNoInteractions(addressBookClient);
+            assertThat(documentIds()).hasSize(before.size() + 1);
+        } finally {
+            deleteDocumentsCreatedSince(before);
+        }
+    }
+
+    @DisplayName("Remote call outside transaction - update")
+    @Test
+    @Order(24)
+    void addressBookIsCalledOutsideTransaction_whenUpdatingDocument() throws Exception {
+        var before = documentIds();
+        var document = billDocument("Tx update a");
+        var saved = documentRepository.save(document);
+        var updateRequest = updateDocument(saved, "Tx update A changed");
+        var putRequest = putRequest(saved, updateRequest);
+        try {
+            assertAddressBookCalledOutsideTransaction(putRequest, status().isOk());
+        } finally {
+            deleteDocumentsCreatedSince(before);
+        }
+    }
+
+// ---------- B: the write succeeds even when the address book is down ----------
+
+    @DisplayName("Create document - address book unavailable")
+    @Test
+    @Order(25)
+    void documentIsCreated_whenAddressBookIsUnavailable() throws Exception {
+        var before = documentIds();
+        var requestBody = invoiceRequest();
+        var postRequest = postRequest(requestBody);
+        try {
+            when(addressBookClient.getContact(anyLong()))
+                    .thenThrow(new AddressBookUnavailableException("down", new IOException()));
+
+            mockMvc.perform(postRequest)
+                    .andExpect(status().isCreated())
+                    .andExpect(header().exists(LOCATION));
+
+            verifyNoInteractions(addressBookClient);
+            assertThat(documentIds()).hasSize(before.size() + 1);
+        } finally {
+            deleteDocumentsCreatedSince(before);
+        }
+    }
+
+    @DisplayName("Update document - address book unavailable")
+    @Test
+    @Order(26)
+    void documentIsUpdated_whenAddressBookIsUnavailable() throws Exception {
+        var before = documentIds();
+        var document = billDocument("Tx update B");
+        var saved = documentRepository.save(document);
+        var updateDto = updateDocument(saved, "Tx update B changed");
+        var putRequest = putRequest(saved, updateDto);
+        try {
+            when(addressBookClient.getContact(anyLong()))
+                    .thenThrow(new AddressBookUnavailableException("down", new IOException()));
+
+            mockMvc.perform(putRequest)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.counterpartyId", equalTo(1L), Long.class))
+                    .andExpect(jsonPath("$.counterparty").doesNotExist());
+
+            assertThat(documentRepository.findById(saved.getId()).orElseThrow().getDocumentName())
+                    .isEqualTo("Tx update B changed");
+        } finally {
+            deleteDocumentsCreatedSince(before);
+        }
+    }
+
+    @DisplayName("Search documents - address book is called once per distinct counterparty")
+    @Test
+    @Order(27)
+    void addressBookIsCalledOncePerDistinctCounterparty_whenSearchingDocuments() throws Exception {
+        var before = documentIds();
+        try {
+            documentRepository.save(billDocument("Page test 1", PAGE_TEST_DATE, 1L));
+            documentRepository.save(billDocument("Page test 2", PAGE_TEST_DATE, 1L));
+            documentRepository.save(billDocument("Page test 3", PAGE_TEST_DATE, 2L));
+            when(addressBookClient.getContact(anyLong()))
+                    .thenAnswer(invocation -> Optional.of(new CompanyDto().id(invocation.getArgument(0)).displayName("Company")));
+
+            mockMvc.perform(searchByDate(PAGE_TEST_DATE))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data", hasSize(3)))
+                    .andExpect(jsonPath("$.data[?(@.counterparty)]", hasSize(3)));
+
+            verify(addressBookClient, times(1)).getContact(1L);
+            verify(addressBookClient, times(1)).getContact(2L);
+            verifyNoMoreInteractions(addressBookClient);
+        } finally {
+            deleteDocumentsCreatedSince(before);
+        }
+    }
+
+    @DisplayName("Search documents - address book calls stop after the first failure")
+    @Test
+    @Order(28)
+    void addressBookCallsStopAfterFirstFailure_whenSearchingDocuments() throws Exception {
+        var before = documentIds();
+        try {
+            documentRepository.save(billDocument("Page test 1", PAGE_TEST_DATE, 1L));
+            documentRepository.save(billDocument("Page test 2", PAGE_TEST_DATE, 2L));
+            documentRepository.save(billDocument("Page test 3", PAGE_TEST_DATE, 3L));
+            when(addressBookClient.getContact(anyLong()))
+                    .thenThrow(new AddressBookUnavailableException("down", new IOException()));
+
+            mockMvc.perform(searchByDate(PAGE_TEST_DATE))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data", hasSize(3)))
+                    .andExpect(jsonPath("$.data[?(@.counterpartyId)]", hasSize(3)))   // ids are still there
+                    .andExpect(jsonPath("$.data[?(@.counterparty)]", hasSize(0)));    // nothing was enriched
+
+            verify(addressBookClient, times(1)).getContact(anyLong());
+        } finally {
+            deleteDocumentsCreatedSince(before);
+        }
+    }
+
+    private void assertAddressBookCalledOutsideTransaction(RequestBuilder request, ResultMatcher expectedStatus) throws Exception {
+        var calls = new AtomicInteger();
+        var anyCallInTransaction = new AtomicBoolean(false);
+        var txName = new AtomicReference<String>();
+
+        when(addressBookClient.getContact(anyLong())).thenAnswer(invocation -> {
+            calls.incrementAndGet();
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                anyCallInTransaction.set(true);
+                txName.set(TransactionSynchronizationManager.getCurrentTransactionName());
+            }
+            return Optional.empty();
+        });
+
+        mockMvc.perform(request).andExpect(expectedStatus);
+
+
+        assertThat(calls.get())
+                .as("address book was called").isGreaterThan(0);
+        assertThat(anyCallInTransaction.get())
+                .as("call inside transaction owned by: %s", txName.get()).isFalse();
+    }
+
+    private static String formatted(LocalDate date) {
+        return date.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
+    }
+
+    private Set<Long> documentIds() {
+        return documentRepository.findAll().stream()
+                .map(Document::getId)
+                .collect(Collectors.toSet());
+    }
+
+    private RequestBuilder postRequest(DocumentRequestDto request) throws Exception {
+        return post(DOCUMENTS_URL)
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(ACCEPT_LANGUAGE_HEADER, ACCEPT_LANGUAGE)
+                .header(TRANSACTION_ID, UUID.randomUUID().toString())
+                .content(objectMapper.writeValueAsString(request));
+    }
+
+    private RequestBuilder putRequest(Document entity, DocumentRequestDto request) throws Exception {
+        return put(DOCUMENTS_URL.concat("/{id}"), entity.getId())
+                .accept(MediaType.APPLICATION_JSON)
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(ACCEPT_LANGUAGE_HEADER, ACCEPT_LANGUAGE)
+                .header(TRANSACTION_ID, UUID.randomUUID().toString())
+                .content(objectMapper.writeValueAsString(request));
+    }
+
+    private RequestBuilder searchByDate(LocalDate date) {
+        return get(DOCUMENTS_URL.concat("/search"))
+                .param("documentDate", formatted(date))
+                .param("pageSize", "10")
+                .accept(MediaType.APPLICATION_JSON)
+                .header(TRANSACTION_ID, UUID.randomUUID().toString());
+    }
+
+    private DocumentRequestDto invoiceRequest() {
+        return new DocumentRequestDto()
+                .documentType(DocumentTypeDto.INVOICE)
+                .documentName("Tx test invoice")
+                .documentDescription("Created by transaction boundary test")
+                .invoiceNumber("TX/2026/001")
+                .accountId(6L)
+                .counterpartyId(1L)
+                .payment(new PaymentDto()
+                        .currencyCode("EUR")
+                        .exchangeRate(BigDecimal.valueOf(1.1))
+                        .paymentMethod("BANKTRANSFER"))
+                .documentDate(LocalDate.of(2025, Month.JANUARY, 3))
+                .documentItems(List.of(new DocumentItemRequestDto()
+                        .itemType(DocumentItemTypeDto.EXP)
+                        .itemId(5L)
+                        .itemName("Item_05")
+                        .itemQuantity(BigDecimal.ONE)
+                        .itemPrice(BigDecimal.valueOf(199.99))
+                        .itemDescription("Payment for: tx test")));
+    }
+
+    private DocumentRequestDto updateDocument(Document entity, String newName) {
+        return new DocumentRequestDto()
+                .documentDate(entity.getDocumentDate())
+                .documentType(DocumentTypeDto.INVOICE)
+                .documentName(newName)
+                .documentDescription("Updated by transaction boundary test")
+                .invoiceNumber(entity.getInvoiceNumber())
+                .accountId(account.getId())
+                .counterpartyId(1L)
+                .payment(new PaymentDto()
+                        .paymentMethod("DEBITCARD")
+                        .currencyCode("PLN")
+                        .exchangeRate(BigDecimal.ONE))
+                .version(entity.getVersion())
+                .documentItems(List.of(new DocumentItemRequestDto()
+                        .itemType(DocumentItemTypeDto.EXP)
+                        .itemId(item.getId())
+                        .itemName(item.getName())
+                        .itemQuantity(BigDecimal.ONE)
+                        .itemPrice(BigDecimal.valueOf(120))
+                        .itemDescription("Updated item")
+                        .version(0)));
+    }
+
+    private Document billDocument(String name) {
+        return billDocument(name, LocalDate.now(), 1L);
+    }
+
+    private Document billDocument(String name, LocalDate date, Long counterpartyId) {
+        var doc = Document.builder()
+                .withDocumentDate(date)
+                .withDocumentType(DocumentType.BILL)
+                .withDocumentName(name)
+                .withDocumentDescription(name + " description")
+                .withInvoiceNumber("TX-TEST-001")
+                .withAccount(account)
+                .withCounterpartyId(counterpartyId)
+                .withPaymentMethod("DEBITCARD")
+                .withCurrencyCode("PLN")
+                .withExchangeRate(BigDecimal.ONE)
+                .build();
+        doc.addToDocumentItems(DocumentItem.builder()
+                .withDocument(doc)
+                .withDocumentItemType(DocumentItemType.EXP)
+                .withItem(item)
+                .withItemComment("tx test item")
+                .withItemPrice(BigDecimal.valueOf(100))
+                .withItemQuantity(BigDecimal.ONE)
+                .build());
+        return doc;
+    }
+
+    private void deleteDocumentsCreatedSince(Set<Long> idsBefore) {
+        documentRepository.findAll().stream()
+                .map(Document::getId)
+                .filter(id -> !idsBefore.contains(id))
+                .forEach(documentRepository::deleteById);
     }
 }

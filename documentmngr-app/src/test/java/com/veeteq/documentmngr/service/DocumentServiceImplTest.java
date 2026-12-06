@@ -1,6 +1,6 @@
 package com.veeteq.documentmngr.service;
 
-import com.veeteq.documentmngr.mapper.DocumentResponseFactory;
+import com.veeteq.documentmngr.mapper.CounterpartyResponseHelper;
 import com.veeteq.documentmngr.model.Document;
 import com.veeteq.documentmngr.model.DocumentType;
 import com.veeteq.documentmngr.processor.DocumentProcessor;
@@ -31,7 +31,10 @@ public class DocumentServiceImplTest {
     private DocumentRepository documentRepository;
 
     @Mock
-    private DocumentResponseFactory documentResponseFactory;
+    private DocumentWriterService documentWriterService;
+
+    @Mock
+    private CounterpartyResponseHelper counterpartyResponseHelper;
 
     @Mock
     private DocumentProcessor documentProcessor;
@@ -53,20 +56,18 @@ public class DocumentServiceImplTest {
 
         var processorType = DocumentType.BILL.getProcessorType();
 
-        when(documentProcessorFactory.get(processorType)).thenReturn(documentProcessor);
-        when(documentProcessor.process(request)).thenReturn(document);
-        when(documentRepository.save(document)).thenReturn(savedDocument);
-        when(documentResponseFactory.create(savedDocument)).thenReturn(response);
+        when(documentWriterService.createDocument(request)).thenReturn(response);
 
         // Act
         var result = documentService.createDocument(request);
 
         // Assert
         assertThat(result).isSameAs(response);
-        verify(documentProcessorFactory).get(processorType);
-        verify(documentProcessor).process(request);
-        verify(documentRepository).save(document);
-        verify(documentResponseFactory).create(savedDocument);
-        verifyNoMoreInteractions(documentProcessorFactory, documentProcessor, documentRepository, documentResponseFactory);
+        verifyNoInteractions(documentProcessorFactory);
+        verifyNoInteractions(documentProcessor);
+        verifyNoInteractions(documentRepository);
+        verifyNoInteractions(counterpartyResponseHelper);
+        verify(documentWriterService).createDocument(request);
+        verifyNoMoreInteractions(documentProcessorFactory, documentProcessor, documentRepository, documentWriterService);
     }
 }

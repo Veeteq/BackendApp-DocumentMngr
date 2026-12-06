@@ -29,11 +29,6 @@ public class StubAddressBookClient implements AddressBookClient {
         return Optional.ofNullable(contacts.get(contactId));
     }
 
-    @Override
-    public List<CounterpartyDto> getContacts(Collection<Long> contactIds) {
-        return List.of();
-    }
-
     private CounterpartyDto createCounterparty(long id, String name) {
         return new CompanyDto().id(id).displayName(name);
     }

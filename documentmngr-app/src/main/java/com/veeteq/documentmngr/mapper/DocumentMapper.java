@@ -23,6 +23,7 @@ public interface DocumentMapper {
     @Mapping(target = "invoiceNumber",      source = "invoiceNumber")
     @Mapping(target = "account",            source = "account")
     @Mapping(target = "transferDetails",    source = "entity",        qualifiedByName = "transferDetails")
+    @Mapping(target = "counterpartyId",     source = "counterpartyId")
     @Mapping(target = "counterparty",       ignore = true)
     @Mapping(target = "paymentMethod",      source = "paymentMethod")
     @Mapping(target = "currencyCode",       source = "currency")
