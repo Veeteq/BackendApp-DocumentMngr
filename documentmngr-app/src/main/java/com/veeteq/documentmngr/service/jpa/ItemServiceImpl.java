@@ -7,7 +7,10 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
@@ -28,6 +31,8 @@ import com.veeteq.documentmngr.service.ItemService;
 
 @Service
 public class ItemServiceImpl implements ItemService {
+    private static final Logger LOGGER = LoggerFactory.getLogger(ItemServiceImpl.class);
+    private static final String ITEM_REFERENCED = "Item is referenced by Document items";
 
     private final ItemRepository itemRepository;
     private final CategoryRepository categoryRepository;
@@ -100,6 +105,7 @@ public class ItemServiceImpl implements ItemService {
     }
 
     @Override
+    @Transactional
     public ItemDto updateItem(Long id, ItemRequestDto dto) {
         var category = categoryRepository.getReferenceById(dto.getCategoryId());
         return itemRepository.findById(id)
@@ -111,14 +117,22 @@ public class ItemServiceImpl implements ItemService {
     }
 
     @Override
+    @Transactional
     public void deleteById(Long id) {
-        itemRepository.findById(id).ifPresentOrElse(item -> {
-            if (documentItemRepository.countByExpense_Item(item) > 0) {
-                throw new ConflictException("Item is referenced by Document items");
-            }
-            itemRepository.delete(item);
-        }, () -> {
-            throw new NotFoundException("Item not found");
-        });
+        var item = itemRepository.findById(id).orElseThrow(() -> new NotFoundException("Item not found"));
+        if (isReferenced(item)) throw new ConflictException(ITEM_REFERENCED);
+
+        itemRepository.delete(item);
+        try {
+            itemRepository.flush();                       // force the DELETE now, inside the method
+        } catch (DataIntegrityViolationException e) {
+            LOGGER.error(e.getMostSpecificCause().getMessage());
+            throw new ConflictException(ITEM_REFERENCED);
+        }
+    }
+
+    private boolean isReferenced(Item item) {
+        return documentItemRepository.existsByExpense_Item(item) ||
+               documentItemRepository.existsByIncome_Item(item);
     }
 }

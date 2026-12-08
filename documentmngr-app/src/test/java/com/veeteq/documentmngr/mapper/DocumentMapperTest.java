@@ -52,12 +52,13 @@ class DocumentMapperTest {
         assertEquals(document.getInvoiceNumber(), dto.getInvoiceNumber());
         assertEquals(document.getCurrency().getCurrencyCode(), dto.getCurrencyCode());
         assertEquals(document.getExchangeRate(), dto.getExchangeRate());
+        assertEquals(document.getCounterpartyId(), dto.getCounterpartyId());
 
         assertNotNull(dto.getAccount());
         assertEquals(document.getAccount().getId(), dto.getAccount().getAccountId());
         assertEquals(document.getAccount().getName(), dto.getAccount().getAccountName());
 
-        assertEquals(18, dto.getClass().getDeclaredFields().length);
+        assertEquals(19, dto.getClass().getDeclaredFields().length);
     }
 
     @Test

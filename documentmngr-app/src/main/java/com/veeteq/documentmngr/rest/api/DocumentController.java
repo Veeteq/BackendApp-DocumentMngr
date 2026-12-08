@@ -4,8 +4,6 @@ import com.veeteq.documentmngr.rest.dto.DocumentRequestDto;
 import com.veeteq.documentmngr.rest.dto.DocumentResponseDto;
 import com.veeteq.documentmngr.rest.dto.DocumentsResponseDto;
 import com.veeteq.documentmngr.service.DocumentService;
-import jakarta.transaction.Transactional;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
@@ -60,7 +58,6 @@ public class DocumentController implements DocumentApi {
     }
 
     @Override
-    @Transactional
     public ResponseEntity<DocumentResponseDto> getDocumentById(UUID transactionId, Long id, String acceptLanguage) {
         LOGGER.info("Request to get single document by its id: {}.", id);
 

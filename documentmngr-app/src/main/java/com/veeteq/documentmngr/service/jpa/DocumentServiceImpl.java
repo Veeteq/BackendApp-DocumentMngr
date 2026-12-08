@@ -2,19 +2,17 @@ package com.veeteq.documentmngr.service.jpa;
 
 import com.veeteq.documentmngr.exception.ConflictException;
 import com.veeteq.documentmngr.exception.NotFoundException;
-import com.veeteq.documentmngr.mapper.DocumentResponseFactory;
-import com.veeteq.documentmngr.model.Document;
-import com.veeteq.documentmngr.model.DocumentType;
-import com.veeteq.documentmngr.processor.DocumentProcessorFactory;
+import com.veeteq.documentmngr.mapper.CounterpartyResponseHelper;
 import com.veeteq.documentmngr.repository.DocumentRepository;
 import com.veeteq.documentmngr.rest.dto.DocumentRequestDto;
 import com.veeteq.documentmngr.rest.dto.DocumentResponseDto;
 import com.veeteq.documentmngr.rest.dto.DocumentsResponseDto;
+import com.veeteq.documentmngr.service.DocumentReaderService;
 import com.veeteq.documentmngr.service.DocumentService;
-import jakarta.transaction.Transactional;
-import org.springframework.data.domain.Page;
+import com.veeteq.documentmngr.service.DocumentWriterService;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.Map;
@@ -24,63 +22,46 @@ import java.util.function.Function;
 
 @Service
 public class DocumentServiceImpl implements DocumentService {
-    private final DocumentProcessorFactory documentProcessorFactory;
-    private final DocumentRepository documentRepository;
-    private final DocumentResponseFactory documentResponseFactory;
 
-    public DocumentServiceImpl(DocumentProcessorFactory documentProcessorFactory, DocumentRepository documentRepository, DocumentResponseFactory documentResponseFactory) {
-        this.documentProcessorFactory = documentProcessorFactory;
+    private final DocumentRepository documentRepository;
+    private final DocumentReaderService documentReaderService;
+    private final DocumentWriterService documentWriterService;
+    private final CounterpartyResponseHelper counterpartyResponseHelper;
+
+    public DocumentServiceImpl(DocumentRepository documentRepository, DocumentReaderService documentReaderService, DocumentWriterService documentWriterService, CounterpartyResponseHelper counterpartyResponseHelper) {
         this.documentRepository = documentRepository;
-        this.documentResponseFactory = documentResponseFactory;
+        this.documentReaderService = documentReaderService;
+        this.documentWriterService = documentWriterService;
+        this.counterpartyResponseHelper = counterpartyResponseHelper;
     }
 
     @Override
-    @Transactional
     public DocumentResponseDto createDocument(DocumentRequestDto documentDto) {
-        var documentType = DocumentType.findByValue(documentDto.getDocumentType().getValue());
-        var processor = documentProcessorFactory.get(documentType.getProcessorType());
-        var document = processor.process(documentDto);
-        var savedDocument = documentRepository.save(document);
-
-        return documentResponseFactory.create(savedDocument);
+        var response = documentWriterService.createDocument(documentDto);
+        return response;
     }
 
     @Override
     public DocumentResponseDto getDocumentById(Long id) {
-        var response = documentRepository.findById(id)
-                .map(documentResponseFactory::create)
-                .orElseThrow(() -> new NotFoundException("Document not found"));
-        return response;
+        var dto = documentReaderService.getById(id);
+        counterpartyResponseHelper.enrich(dto);          // no transaction here
+        return dto;
     }
 
     @Override
-    @Transactional
     public DocumentsResponseDto listDocuments(Pageable pageable) {
-        var page = documentRepository.findAll(pageable);
-        var response = toDocumentsResponseDto(page);
-        return response;
+        var result = documentReaderService.findAll(pageable);
+        counterpartyResponseHelper.enrichAll(result.getData());
+        return result;
     }
 
     @Override
-    @Transactional
     public Optional<DocumentResponseDto> updateDocument(Long id, DocumentRequestDto dto) {
-
-        var result = documentRepository.findById(id)
-                .map(document -> {
-                    document.clearDocumentItems();
-
-                    // Important: execute orphan removals before reusing sequence numbers
-                    documentRepository.flush();
-
-                    var documentType = DocumentType.findByValue(dto.getDocumentType().getValue());
-                    var processor = documentProcessorFactory.get(documentType.getProcessorType());
-
-                    var updated = processor.process(document, dto);
-                    if (updated != document) throw new IllegalStateException("Document processor returned a different Document instance during update");
-
-                    return documentResponseFactory.create(updated);
-                });
-        return result;
+        var response = documentWriterService.updateDocument(id, dto).map(r -> {
+            counterpartyResponseHelper.enrich(r);
+            return r;
+        });
+        return response;
     }
 
     @Override
@@ -97,11 +78,10 @@ public class DocumentServiceImpl implements DocumentService {
     }
 
     @Override
-    @Transactional
     public DocumentsResponseDto searchDocuments(LocalDate documentDate, Pageable pageable) {
-        var page = documentRepository.findByDocumentDate(documentDate, pageable);
-        var response = toDocumentsResponseDto(page);
-        return response;
+        var result = documentReaderService.findByDate(documentDate, pageable);
+        counterpartyResponseHelper.enrichAll(result.getData());
+        return result;
     }
 
     @Override
@@ -112,16 +92,4 @@ public class DocumentServiceImpl implements DocumentService {
         documentRepository.delete(document);
     }
 
-    private DocumentsResponseDto toDocumentsResponseDto(Page<Document> page) {
-        var dtos = page.getContent().stream()
-                .map(documentResponseFactory::create)
-                .toList();
-        var retVal = new DocumentsResponseDto()
-                .data(dtos)
-                .currentPage(page.getNumber())
-                .pageSize(page.getSize())
-                .totalItems(page.getTotalElements())
-                .totalPages(page.getTotalPages());
-        return retVal;
-    }
 }
